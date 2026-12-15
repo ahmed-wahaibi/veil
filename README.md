@@ -1,6 +1,6 @@
-# blurredlines
+# veil
 
-**blurredlines**: a KDE Plasma 6 (Wayland) lock screen that shows a **live, blurred view** of your desktop
+**veil**: a KDE Plasma 6 (Wayland) lock screen that shows a **live, blurred view** of your desktop
 behind a password prompt with a pulsing ring animation. Apps keep running; unlocking needs
 your password (KDE's own screen locker / PAM does authentication).
 
