@@ -1,6 +1,6 @@
-# kde-blurlock
+# blurredlines
 
-A KDE Plasma 6 (Wayland) lock screen that shows a **live, blurred view** of your desktop
+**blurredlines**: a KDE Plasma 6 (Wayland) lock screen that shows a **live, blurred view** of your desktop
 behind a password prompt with a pulsing ring animation. Apps keep running; unlocking needs
 your password (KDE's own screen locker / PAM does authentication).
 
@@ -12,7 +12,7 @@ your password (KDE's own screen locker / PAM does authentication).
   greeter falls back to the stock "everything hidden" behaviour.
 - **`lockscreen/`**: custom lock screen QML with a translucent background that KWin blurs,
   a clock, and a pulse-ring password indicator.
-- **`install.sh` / `uninstall.sh`**: install or restore stock. Bound to Meta+L (KDE's default lock).
+- **`install.sh` / `uninstall.sh`**: install or restore stock. Bound to Meta+K (Meta+L keeps the stock lock).
 
 ## Status
 
