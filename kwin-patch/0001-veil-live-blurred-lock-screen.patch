@@ -1,0 +1,284 @@
+diff --git a/src/effect/globals.h b/src/effect/globals.h
+index 70e077c..8de1fca 100644
+--- a/src/effect/globals.h
++++ b/src/effect/globals.h
+@@ -169,6 +169,7 @@ enum Layer {
+     CriticalNotificationLayer, // layer for notifications that should be shown even on top of fullscreen
+     OnScreenDisplayLayer, // layer for On Screen Display windows such as volume feedback
+     OverlayLayer,
++    LockScreenLayer, // veil: lock screen, above everything so nothing unblurred is drawn over it
+     NumLayers, // number of layers, must be last
+ };
+ Q_ENUM_NS(Layer)
+diff --git a/src/plugins/blur/blur.cpp b/src/plugins/blur/blur.cpp
+index 3c45db8..7afdfe7 100644
+--- a/src/plugins/blur/blur.cpp
++++ b/src/plugins/blur/blur.cpp
+@@ -24,6 +24,7 @@
+ #include "wayland/contrast.h"
+ #include "wayland/display.h"
+ #include "wayland/surface.h"
++#include "wayland_server.h"
+ #include "window.h"
+ 
+ #if KWIN_BUILD_X11
+@@ -32,6 +33,7 @@
+ 
+ #include <QGuiApplication>
+ #include <QMatrix4x4>
++#include <QScopeGuard>
+ #include <QScreen>
+ #include <QTime>
+ #include <QTimer>
+@@ -295,7 +297,7 @@ void BlurEffect::reconfigure(ReconfigureFlags flags)
+     m_noiseStrength = BlurConfig::noiseStrength();
+     m_colorMatrix = colorTransformMatrix(BlurConfig::saturation() / 100.0, 1.0);
+     for (auto &[window, data] : m_windows) {
+-        data.blurItem->setPixelsToExpandRepaintsBelowOpaqueRegions(m_expandSize);
++        data.blurItem->setPixelsToExpandRepaintsBelowOpaqueRegions(isVeilLockScreen(window) ? blurOffsets.back().expandSize : m_expandSize);
+     }
+ 
+     // Update all windows for the blur to take effect
+@@ -350,6 +352,11 @@ void BlurEffect::updateBlurRegion(EffectWindow *w)
+         frame = decorationBlurRegion(w);
+     }
+ 
++    // veil: always blur behind the whole lock screen (greeter) window
++    if (isVeilLockScreen(w)) {
++        content = Region();
++    }
++
+     if (content.has_value() || frame.has_value()) {
+         BlurEffectData &data = m_windows[w];
+         data.content = content;
+@@ -362,7 +369,7 @@ void BlurEffect::updateBlurRegion(EffectWindow *w)
+         if (!data.blurItem) {
+             data.blurItem = std::make_unique<BackgroundEffectItem>(w->windowItem());
+         }
+-        data.blurItem->setPixelsToExpandRepaintsBelowOpaqueRegions(m_expandSize);
++        data.blurItem->setPixelsToExpandRepaintsBelowOpaqueRegions(isVeilLockScreen(w) ? blurOffsets.back().expandSize : m_expandSize);
+         data.blurItem->setEffectBoundingRect(blurRegion(w).boundingRect());
+     } else {
+         if (auto it = m_windows.find(w); it != m_windows.end()) {
+@@ -536,6 +543,11 @@ void BlurEffect::prePaintScreen(ScreenPrePaintData &data, std::chrono::milliseco
+     effects->prePaintScreen(data, presentTime);
+ }
+ 
++bool BlurEffect::isVeilLockScreen(const EffectWindow *w) const
++{
++    return w->isLockScreen() && !w->internalWindow() && waylandServer()->isVeilEnabled();
++}
++
+ bool BlurEffect::shouldBlur(const EffectWindow *w, int mask, const WindowPaintData &data) const
+ {
+     if (effects->activeFullScreenEffect() && !w->data(WindowForceBlurRole).toBool()) {
+@@ -613,6 +625,19 @@ void BlurEffect::blur(const RenderTarget &renderTarget, const RenderViewport &vi
+         return;
+     }
+ 
++    // veil: the lock screen always uses the strongest blur, whatever the user's blur setting,
++    // so text behind it can't be read.
++    const size_t savedIterationCount = m_iterationCount;
++    const int savedOffset = m_offset;
++    auto restoreStrength = qScopeGuard([&]() {
++        m_iterationCount = savedIterationCount;
++        m_offset = savedOffset;
++    });
++    if (isVeilLockScreen(w)) {
++        m_iterationCount = blurOffsets.size();
++        m_offset = blurOffsets.back().maxOffset;
++    }
++
+     // Compute the effective blur shape. Note that if the window is transformed, so will be the blur shape.
+     Region blurShape = blurRegion(w).translated(w->pos().toPoint());
+     if (data.xScale() != 1 || data.yScale() != 1) {
+@@ -966,7 +991,8 @@ void BlurEffect::blur(const RenderTarget &renderTarget, const RenderViewport &vi
+ 
+ bool BlurEffect::isActive() const
+ {
+-    return m_valid && !effects->isScreenLocked();
++    // veil: keep blurring while locked so the lock screen can blur the live desktop
++    return m_valid && (!effects->isScreenLocked() || waylandServer()->isVeilEnabled());
+ }
+ 
+ bool BlurEffect::blocksDirectScanout() const
+diff --git a/src/plugins/blur/blur.h b/src/plugins/blur/blur.h
+index a0c9716..180cd95 100644
+--- a/src/plugins/blur/blur.h
++++ b/src/plugins/blur/blur.h
+@@ -93,6 +93,7 @@ private:
+     Region blurRegion(EffectWindow *w) const;
+     Region decorationBlurRegion(const EffectWindow *w) const;
+     bool decorationSupportsBlurBehind(const EffectWindow *w) const;
++    bool isVeilLockScreen(const EffectWindow *w) const;
+     bool shouldBlur(const EffectWindow *w, int mask, const WindowPaintData &data) const;
+     void updateBlurRegion(EffectWindow *w);
+     void blur(const RenderTarget &renderTarget, const RenderViewport &viewport, EffectWindow *w, int mask, const Region &deviceRegion, WindowPaintData &data);
+diff --git a/src/scene/windowitem.cpp b/src/scene/windowitem.cpp
+index e06ae1a..9fd9702 100644
+--- a/src/scene/windowitem.cpp
++++ b/src/scene/windowitem.cpp
+@@ -49,6 +49,7 @@ WindowItem::WindowItem(Window *window, Item *parent)
+     connect(window, &Window::desktopsChanged, this, &WindowItem::updateVisibility);
+     connect(window, &Window::offscreenRenderingChanged, this, &WindowItem::updateVisibility);
+     connect(waylandServer(), &WaylandServer::lockStateChanged, this, &WindowItem::updateVisibility);
++    connect(waylandServer(), &WaylandServer::lockScreenBackdropChanged, this, &WindowItem::updateVisibility);
+     connect(workspace(), &Workspace::currentActivityChanged, this, &WindowItem::updateVisibility);
+     connect(workspace(), &Workspace::currentDesktopChanged, this, &WindowItem::updateVisibility);
+     connect(workspace(), &Workspace::dpmsStateChanged, this, &WindowItem::updateVisibility);
+@@ -161,7 +162,13 @@ bool WindowItem::computeVisibility() const
+         return false;
+     }
+     if (waylandServer()->isScreenLocked()) {
+-        return m_window->isLockScreen() || m_window->isInputMethod() || m_window->isLockScreenOverlay();
++        if (m_window->isLockScreen() || m_window->isInputMethod() || m_window->isLockScreenOverlay()) {
++            return true;
++        }
++        // veil: keep drawing normal windows beneath the (blurred) lock screen
++        if (!waylandServer()->isLockScreenBackdropVisible()) {
++            return false;
++        }
+     }
+     if (!m_window->isOnCurrentDesktop()) {
+         if (m_forceVisibleByDesktopCount == 0) {
+diff --git a/src/wayland_server.cpp b/src/wayland_server.cpp
+index 7aacb90..4fe47e1 100644
+--- a/src/wayland_server.cpp
++++ b/src/wayland_server.cpp
+@@ -25,6 +25,10 @@
+ #include "utils/kernel.h"
+ #include "utils/serviceutils.h"
+ #include "virtualdesktops.h"
++#include "effect/effecthandler.h"
++#include "window.h"
++#include <KConfigGroup>
++#include <KSharedConfig>
+ #include "wayland/alphamodifier_v1.h"
+ #include "wayland/appmenu.h"
+ #include "wayland/clientconnection.h"
+@@ -684,6 +688,30 @@ void WaylandServer::initScreenLocker()
+     });
+ 
+     connect(screenLockerApp, &ScreenLocker::KSldApp::lockStateChanged, this, &WaylandServer::lockStateChanged);
++    // veil
++    connect(screenLockerApp, &ScreenLocker::KSldApp::lockStateChanged, this, [this]() {
++        if (isScreenLocked()) {
++            auto config = KSharedConfig::openConfig(QStringLiteral("kwinrc"), KConfig::NoGlobals);
++            m_blurredLinesEnabled = config->group(QStringLiteral("Veil")).readEntry("Enabled", false);
++            if (!m_blurredLinesWorkspaceHooked && workspace()) {
++                m_blurredLinesWorkspaceHooked = true;
++                // internal windows (the emergency lock window) are only announced by Workspace
++                connect(workspace(), &Workspace::windowAdded, this, [this]() {
++                    updateLockScreenBackdrop();
++                });
++                connect(workspace(), &Workspace::windowRemoved, this, [this](Window *window) {
++                    updateLockScreenBackdrop(window);
++                });
++            }
++        }
++        updateLockScreenBackdrop();
++    });
++    connect(this, &WaylandServer::windowAdded, this, [this]() {
++        updateLockScreenBackdrop();
++    });
++    connect(this, &WaylandServer::windowRemoved, this, [this](Window *window) {
++        updateLockScreenBackdrop(window);
++    });
+ 
+     ScreenLocker::KSldApp::self()->initialize();
+ 
+@@ -797,6 +825,41 @@ XdgToplevelWindow *WaylandServer::findXdgToplevelWindow(SurfaceInterface *surfac
+     return qobject_cast<XdgToplevelWindow *>(findWindow(surface));
+ }
+ 
++bool WaylandServer::isVeilEnabled() const
++{
++    return m_blurredLinesEnabled;
++}
++
++bool WaylandServer::isLockScreenBackdropVisible() const
++{
++    return m_lockScreenBackdropVisible;
++}
++
++void WaylandServer::updateLockScreenBackdrop(Window *removed)
++{
++    bool visible = false;
++    if (m_blurredLinesEnabled && isScreenLocked() && workspace() && effects && effects->isEffectActive(QStringLiteral("blur"))) {
++        bool greeter = false;
++        bool emergency = false;
++        const auto windows = workspace()->windows();
++        for (Window *window : windows) {
++            if (window == removed || window->isDeleted() || !window->isLockScreen()) {
++                continue;
++            }
++            if (window->isInternal()) {
++                emergency = true;
++            } else if (window->readyForPainting()) {
++                greeter = true;
++            }
++        }
++        visible = greeter && !emergency;
++    }
++    if (visible != m_lockScreenBackdropVisible) {
++        m_lockScreenBackdropVisible = visible;
++        Q_EMIT lockScreenBackdropChanged();
++    }
++}
++
+ XdgSurfaceWindow *WaylandServer::findXdgSurfaceWindow(SurfaceInterface *surface) const
+ {
+     return qobject_cast<XdgSurfaceWindow *>(findWindow(surface));
+diff --git a/src/wayland_server.h b/src/wayland_server.h
+index 5d1586f..657ec1c 100644
+--- a/src/wayland_server.h
++++ b/src/wayland_server.h
+@@ -184,6 +184,17 @@ public:
+      * @returns true if screen is locked.
+      */
+     bool isScreenLocked() const;
++    /**
++     * veil: whether the feature is enabled in kwinrc ([Veil] Enabled=true).
++     * Read each time the session locks.
++     */
++    bool isVeilEnabled() const;
++    /**
++     * veil: whether normal windows should keep being drawn beneath the lock screen.
++     * True only while locked, with veil enabled, the blur effect active, a greeter
++     * window shown and no emergency ("screen locker is broken") window present.
++     */
++    bool isLockScreenBackdropVisible() const;
+ 
+     void initWorkspace();
+ 
+@@ -235,8 +246,14 @@ Q_SIGNALS:
+     void initialized();
+     void foreignTransientChanged(KWin::SurfaceInterface *child);
+     void lockStateChanged();
++    void lockScreenBackdropChanged();
+ 
+ private:
++    void updateLockScreenBackdrop(Window *removed = nullptr);
++    bool m_blurredLinesEnabled = false;
++    bool m_lockScreenBackdropVisible = false;
++    bool m_blurredLinesWorkspaceHooked = false;
++
+     int createScreenLockerConnection();
+     void initScreenLocker();
+     void registerXdgGenericWindow(Window *window);
+diff --git a/src/window.cpp b/src/window.cpp
+index 8dd5e31..a348051 100644
+--- a/src/window.cpp
++++ b/src/window.cpp
+@@ -552,6 +552,11 @@ void Window::updateLayer()
+ 
+ Layer Window::belongsToLayer() const
+ {
++    if (isLockScreen()) {
++        // veil: keep the lock screen above every other window, since with
++        // veil enabled other windows stay visible (blurred) while locked.
++        return LockScreenLayer;
++    }
+     if (isOutline()) {
+         return NormalLayer;
+     }

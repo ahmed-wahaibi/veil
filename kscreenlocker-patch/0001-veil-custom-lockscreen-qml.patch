@@ -1,0 +1,31 @@
+diff --git a/greeter/greeterapp.cpp b/greeter/greeterapp.cpp
+index 4b01b29..534eebb 100644
+--- a/greeter/greeterapp.cpp
++++ b/greeter/greeterapp.cpp
+@@ -5,6 +5,9 @@ SPDX-FileCopyrightText: 2011 Martin Gräßlin <mgraesslin@kde.org>
+ SPDX-License-Identifier: GPL-2.0-or-later
+ */
+ #include "greeterapp.h"
++#include <QFileInfo>
++#include <KSharedConfig>
++#include <KConfigGroup>
+ #include "kscreensaversettingsbase.h"
+ #include "noaccessnetworkaccessmanagerfactory.h"
+ #include "powermanagement.h"
+@@ -574,6 +577,16 @@ void UnlockApp::setShell(const QString &shell)
+ 
+     m_mainQmlPath = package.fileUrl("lockscreenmainscript");
+ 
++    // veil: optional custom lock screen QML, set in kscreenlockerrc [Veil] LockScreenQml=/abs/path/LockScreen.qml.
++    // If it fails to load, the greeter falls back to the built-in lock screen as usual.
++    {
++        const KConfigGroup veil(KSharedConfig::openConfig(QStringLiteral("kscreenlockerrc")), QStringLiteral("Veil"));
++        const QString veilQml = veil.readEntry("LockScreenQml", QString());
++        if (!veilQml.isEmpty() && QFileInfo(veilQml).isAbsolute() && QFileInfo::exists(veilQml)) {
++            m_mainQmlPath = QUrl::fromLocalFile(veilQml);
++        }
++    }
++
+     m_shellIntegration->setPackage(package);
+     m_shellIntegration->setConfig(KScreenSaverSettingsBase::self()->sharedConfig());
+     m_shellIntegration->init();

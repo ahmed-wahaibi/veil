@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Lock Screen (veil)
+Comment=Lock the session with veil's live blurred lock screen
+Exec=loginctl lock-session
+Icon=system-lock-screen
+NoDisplay=true
+X-KDE-GlobalAccel-CommandShortcut=true
